@@ -4,6 +4,7 @@ import copy
 from .controls import TimeSpin, format_time, default_font, font_folder
 from .timeline import Timeline
 from .shapes import paint_shape, endpoints, region
+from .textpaint import paint_text, font_family, prepare_fonts
 import uuid
 from PySide6.QtCore import Qt, QUrl, Signal, QObject, QTimer, QSettings, QStandardPaths, QRectF, QPointF
 from PySide6.QtGui import QPainter, QColor, QFont, QFontDatabase, QAction, QKeySequence, QPalette, QPen, QPainterPath
@@ -60,41 +61,13 @@ class Preview(QWidget):
                     for point in (a,b):
                         p.drawRect(QRectF(point.x()-4,point.y()-4,8,8))
                 continue
-            fontid = self.owner.font_ids.get(overlay.font)
-            if fontid is None:
-                fontid = QFontDatabase.addApplicationFont(overlay.font)
-                self.owner.font_ids[overlay.font] = fontid
-            families = QFontDatabase.applicationFontFamilies(fontid)
-            font = QFont(families[0] if families else "Arial")
-            font.setPixelSize(max(1, round(overlay.size*scale)))
-            p.setFont(font)
-            metrics = p.fontMetrics()
-            lines = overlay.text.splitlines()
-            width = max(metrics.horizontalAdvance(line) for line in lines)
-            height = metrics.height()*len(lines)
-            margin = round(20*scale)
-            pos = overlay.position.lower()
-            x = margin if pos.endswith("left") else image.width()-width-margin if pos.endswith("right") else (image.width()-width)//2
-            y = margin if pos.startswith("top") else image.height()-height-margin if pos.startswith("bottom") else (image.height()-height)//2
-            if overlay.position == "Custom":
-                x=round(max(0,image.width()-width)*overlay.x)
-                y=round(max(0,image.height()-height)*overlay.y)
-            x += left
-            y += top
-            if is_draft:
-                self.geometry_draft=(left,top,image.width()-width,image.height()-height,x,y,width,height)
-            if overlay.background:
-                pad = round(10*scale)
-                p.fillRect(x-pad,y-pad,width+2*pad,height+2*pad,QColor(0,0,0,128))
-            p.setPen(QColor(overlay.colour))
-            for i,line in enumerate(lines):
-                if overlay.outline:
-                    path=QPainterPath()
-                    path.addText(x,y+metrics.ascent()+i*metrics.height(),font,line)
-                    p.strokePath(path,QPen(QColor("black"),max(1,overlay.outline*scale*2)))
-                    p.fillPath(path,QColor(overlay.colour))
-                else:
-                    p.drawText(x,y+metrics.ascent()+i*metrics.height(),line)
+            try:
+                family=font_family(overlay.font,self.owner.font_ids)
+                geometry=paint_text(p,overlay,self.video_rect,scale,family)
+                if is_draft:
+                    self.geometry_draft=geometry
+            except ValueError as error:
+                self.owner.statusBar().showMessage(str(error))
 
     def mousePressEvent(self,event):
         draft=self.owner.draft()
@@ -463,6 +436,13 @@ class Window(QMainWindow):
         if settings is None:
             return
         snapshot = copy.deepcopy(self.project)
+        try:
+            snapshot.validate()
+            prepare_fonts(snapshot,self.font_ids)
+            settings["font_families"]=dict(self.font_ids)
+        except Exception as error:
+            self.fail(error)
+            return
         self.cancel.clear()
         self.dialog = QProgressDialog("Rendering video","Cancel",0,100,self)
         self.dialog.setAutoClose(False)

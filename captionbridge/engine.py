@@ -1,10 +1,8 @@
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
-from .project import POSITIONS
 
-def render(project, output, cancel=None, progress=None, *, crf=18, preset="medium", resolution=0, audio="aac", encoder="libx264"):
+def render(project, output, cancel=None, progress=None, *, crf=18, preset="medium", resolution=0, audio="aac", encoder="libx264", font_families=None):
     if crf not in (15,18,23,28) or preset not in ("fast","medium","slow") or resolution not in (0,480,720,1080,2160) or audio not in ("aac","copy","none") or encoder not in ("libx264","libx265"):
         raise ValueError("Invalid render settings")
     project.validate()
@@ -12,6 +10,10 @@ def render(project, output, cancel=None, progress=None, *, crf=18, preset="mediu
     output = Path(output).resolve()
     if output == source or output.exists() or output.suffix.lower() != ".mp4":
         raise ValueError("Select a new MP4 output file")
+    if any(o.kind=="Text" for o in project.overlays) and font_families is None:
+        from .textpaint import prepare_fonts
+        font_families={}
+        prepare_fonts(project,font_families)
     with tempfile.TemporaryDirectory(prefix="captionbridge-") as directory:
         work = Path(directory)
         filters = []
@@ -29,19 +31,15 @@ def render(project, output, cancel=None, progress=None, *, crf=18, preset="mediu
                 filters.extend([f"[{previous}]split[base{i}][crop{i}]",f"[crop{i}]crop={w}:{h}:{px}:{py}:exact=1,boxblur={radius}:1:cr=0[blur{i}]",f"[base{i}][blur{i}]overlay={px}:{py}:{enable}[{output_label}]"])
                 previous=output_label
                 continue
-            if overlay.kind!="Text":
-                from .shapes import save_shape
-                filename=f"shape{i}.png"
-                save_shape(overlay,project.width,project.height,work/filename)
-                inputs.extend(["-i",filename])
-                index=len(inputs)//2
-                filters.append(f"[{previous}][{index}:v]overlay=0:0:eof_action=repeat:{enable}[{output_label}]")
-                previous=output_label
-                continue
-            (work / f"text{i}.txt").write_text(overlay.text, encoding="utf-8")
-            shutil.copyfile(overlay.font, work / f"font{i}.ttf")
-            x,y=(f"(w-tw)*{overlay.x}",f"(h-th)*{overlay.y}") if overlay.position=="Custom" else POSITIONS[overlay.position]
-            filters.append(f"[{previous}]drawtext=textfile=text{i}.txt:fontfile=font{i}.ttf:expansion=none:fontsize={overlay.size}:fontcolor=0x{overlay.colour[1:]}:x={x}:y={y}:borderw={overlay.outline}:bordercolor=black:box={int(overlay.background)}:boxcolor=black@0.5:boxborderw=10:{enable}[{output_label}]")
+            if cancel is not None and cancel.is_set():
+                raise RuntimeError("Rendering cancelled")
+            from .shapes import save_shape
+            filename=f"shape{i}.png"
+            family=font_families[overlay.font] if overlay.kind=="Text" else None
+            save_shape(overlay,project.width,project.height,work/filename,family)
+            inputs.extend(["-i",filename])
+            index=len(inputs)//2
+            filters.append(f"[{previous}][{index}:v]overlay=0:0:eof_action=repeat:{enable}[{output_label}]")
             previous=output_label
         cmd = ["ffmpeg", "-nostdin", "-n", "-v", "error", "-progress", "pipe:1", "-i", str(source), *inputs]
         if resolution:

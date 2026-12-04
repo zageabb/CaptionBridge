@@ -1,4 +1,8 @@
+import os
+os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 import unittest
+from unittest.mock import patch
+from PySide6.QtWidgets import QApplication
 import tempfile
 import subprocess
 import shutil
@@ -8,6 +12,10 @@ from captionbridge.engine import render
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg required")
 class RenderTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app=QApplication.instance() or QApplication([])
+
     def test_real_render(self):
         font = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
         if not font.exists():
@@ -19,7 +27,14 @@ class RenderTests(unittest.TestCase):
             original = source.read_bytes()
             project = probe(source)
             project.overlays.append(Overlay(500,1500,"£ 100%: 'text'\nSecond line",str(font),24))
-            render(project,target)
+            # Reject any attempt to invoke the missing FFmpeg text filter.
+            real_popen=subprocess.Popen
+            def without_drawtext(args,*a,**kw):
+                if any("drawtext=" in str(x) for x in args):
+                    raise AssertionError("drawtext must not be required")
+                return real_popen(args,*a,**kw)
+            with patch("captionbridge.engine.subprocess.Popen",side_effect=without_drawtext):
+                render(project,target)
             self.assertEqual(source.read_bytes(),original)
             self.assertGreater(target.stat().st_size,0)
             def frame(seconds):

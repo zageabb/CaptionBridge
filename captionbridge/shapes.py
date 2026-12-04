@@ -52,12 +52,18 @@ def paint_shape(p,o,rect,scale=1,frame=None):
             p.fillRect(r,QColor("#555555"))
     p.restore()
 
-def save_shape(o,width,height,path):
+def save_shape(o,width,height,path, family=None):
     image=QImage(width,height,QImage.Format.Format_ARGB32)
     image.fill(Qt.GlobalColor.transparent)
     painter=QPainter(image)
     try:
-        paint_shape(painter,o,QRectF(0,0,width,height))
+        if o.kind=="Text":
+            from .textpaint import paint_text
+            if not family:
+                raise ValueError("Font family required for text layer")
+            paint_text(painter,o,QRectF(0,0,width,height),1,family)
+        else:
+            paint_shape(painter,o,QRectF(0,0,width,height))
     finally:
         painter.end()
     if not image.save(str(path),"PNG"):
