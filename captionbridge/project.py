@@ -22,6 +22,9 @@ class Overlay:
     colour: str = "#FFFFFF"
     position: str = "Bottom centre"
     background: bool = True
+    x: float = 0.5
+    y: float = 0.5
+    outline: int = 0
 
     def validate(self, duration):
         if type(self.start_ms) is not int or type(self.end_ms) is not int or not 0 <= self.start_ms < self.end_ms <= duration:
@@ -30,8 +33,10 @@ class Overlay:
             raise ValueError("Enter overlay text")
         if type(self.size) is not int or not 8 <= self.size <= 300:
             raise ValueError("Invalid font size")
-        if not re.fullmatch(r"#[0-9a-fA-F]{6}", self.colour) or self.position not in POSITIONS:
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", self.colour) or self.position not in (*POSITIONS,"Custom"):
             raise ValueError("Invalid style")
+        if not all(type(v) in (int,float) and 0 <= v <= 1 for v in (self.x,self.y)) or type(self.outline) is not int or not 0 <= self.outline <= 10:
+            raise ValueError("Invalid custom position or outline")
         if type(self.background) is not bool or not Path(self.font).is_file():
             raise ValueError("Select an existing font file")
 

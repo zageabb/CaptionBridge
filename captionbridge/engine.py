@@ -4,7 +4,9 @@ import subprocess
 import tempfile
 from .project import POSITIONS
 
-def render(project, output, cancel=None, progress=None):
+def render(project, output, cancel=None, progress=None, *, crf=18, preset="medium", resolution=0, audio="aac", encoder="libx264"):
+    if crf not in (15,18,23,28) or preset not in ("fast","medium","slow") or resolution not in (0,480,720,1080,2160) or audio not in ("aac","copy","none") or encoder not in ("libx264","libx265"):
+        raise ValueError("Invalid render settings")
     project.validate()
     source = Path(project.source).resolve()
     output = Path(output).resolve()
@@ -16,12 +18,16 @@ def render(project, output, cancel=None, progress=None):
         for i, overlay in enumerate(project.overlays):
             (work / f"text{i}.txt").write_text(overlay.text, encoding="utf-8")
             shutil.copyfile(overlay.font, work / f"font{i}.ttf")
-            x, y = POSITIONS[overlay.position]
-            filters.append(f"drawtext=textfile=text{i}.txt:fontfile=font{i}.ttf:expansion=none:fontsize={overlay.size}:fontcolor=0x{overlay.colour[1:]}:x={x}:y={y}:box={int(overlay.background)}:boxcolor=black@0.5:boxborderw=10:enable='gte(t,{overlay.start_ms/1000})*lt(t,{overlay.end_ms/1000})'")
+            x,y=(f"(w-tw)*{overlay.x}",f"(h-th)*{overlay.y}") if overlay.position=="Custom" else POSITIONS[overlay.position]
+            filters.append(f"drawtext=textfile=text{i}.txt:fontfile=font{i}.ttf:expansion=none:fontsize={overlay.size}:fontcolor=0x{overlay.colour[1:]}:x={x}:y={y}:borderw={overlay.outline}:bordercolor=black:box={int(overlay.background)}:boxcolor=black@0.5:boxborderw=10:enable='gte(t,{overlay.start_ms/1000})*lt(t,{overlay.end_ms/1000})'")
         cmd = ["ffmpeg", "-nostdin", "-n", "-v", "error", "-progress", "pipe:1", "-i", str(source), "-map", "0:v:0", "-map", "0:a?"]
+        if resolution:
+            filters.append(f"scale=-2:{resolution}")
         if filters:
             cmd += ["-vf", ",".join(filters)]
-        cmd += ["-c:v", "libx264", "-crf", "18", "-preset", "medium", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
+        cmd += ["-c:v",encoder,"-crf",str(crf),"-preset",preset,"-pix_fmt","yuv420p"]
+        cmd += ["-an"] if audio=="none" else ["-c:a",audio]+(["-b:a","192k"] if audio=="aac" else [])
+        cmd += ["-movflags","+faststart"]
         # Reserve a private temporary output on the destination filesystem.
         with tempfile.TemporaryDirectory(prefix=".captionbridge-", dir=output.parent) as outdir:
             candidate = Path(outdir) / "render.mp4"

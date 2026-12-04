@@ -3,3 +3,5 @@
 Initial local editor, timed text, JSON persistence, standalone rendering, tests and CI.
 
 - Default overlay end to start plus five seconds, capped at video duration; retain manual end edits and saved ranges.
+
+- Add readable timestamps, adjustable default duration, automatic font and font folder, draft preview, custom placement, outline, draggable timeline, resizable panels, colour picker, themes, menus, undo/redo, autosave and render options.

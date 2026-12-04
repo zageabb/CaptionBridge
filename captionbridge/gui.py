@@ -1,11 +1,14 @@
 from pathlib import Path
 import threading
-from PySide6.QtCore import Qt, QUrl, Signal, QObject
-from PySide6.QtGui import QPainter, QColor, QFont, QFontDatabase
+import copy
+from .controls import TimeSpin, format_time, default_font, font_folder
+from .timeline import Timeline
+from PySide6.QtCore import Qt, QUrl, Signal, QObject, QTimer, QSettings, QStandardPaths
+from PySide6.QtGui import QPainter, QColor, QFont, QFontDatabase, QAction, QKeySequence, QPalette, QPen, QPainterPath
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput, QVideoSink
 from PySide6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QSplitter,
     QPushButton, QFileDialog, QLabel, QSlider, QPlainTextEdit, QSpinBox, QComboBox,
-    QCheckBox, QTableWidget, QTableWidgetItem, QMessageBox, QLineEdit, QProgressDialog)
+    QCheckBox, QTableWidget, QTableWidgetItem, QMessageBox, QLineEdit, QProgressDialog, QColorDialog, QApplication, QAbstractItemView, QDialog, QFormLayout, QDialogButtonBox)
 from .project import Project, Overlay, POSITIONS, probe
 from .engine import render
 
@@ -14,6 +17,8 @@ class Preview(QWidget):
         super().__init__()
         self.owner = owner
         self.image = None
+        self.drag = False
+        self.geometry_draft = None
         self.setMinimumSize(320, 180)
 
     def frame(self, frame):
@@ -32,8 +37,14 @@ class Preview(QWidget):
         if not project:
             return
         scale = image.width()/project.width
-        for overlay in project.overlays:
-            if not overlay.start_ms <= self.owner.player.position() < overlay.end_ms:
+        self.geometry_draft = None
+        draft = self.owner.draft()
+        selected = self.owner.table.currentRow()
+        overlays = [(o,False) for i,o in enumerate(project.overlays) if i != selected or draft is None or self.owner.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState]
+        if draft is not None and self.owner.player.playbackState() != QMediaPlayer.PlaybackState.PlayingState:
+            overlays.append((draft,True))
+        for overlay,is_draft in overlays:
+            if not is_draft and not overlay.start_ms <= self.owner.player.position() < overlay.end_ms:
                 continue
             fontid = self.owner.font_ids.get(overlay.font)
             if fontid is None:
@@ -51,14 +62,42 @@ class Preview(QWidget):
             pos = overlay.position.lower()
             x = margin if pos.endswith("left") else image.width()-width-margin if pos.endswith("right") else (image.width()-width)//2
             y = margin if pos.startswith("top") else image.height()-height-margin if pos.startswith("bottom") else (image.height()-height)//2
+            if overlay.position == "Custom":
+                x=round(max(0,image.width()-width)*overlay.x)
+                y=round(max(0,image.height()-height)*overlay.y)
             x += left
             y += top
+            if is_draft:
+                self.geometry_draft=(left,top,image.width()-width,image.height()-height,x,y,width,height)
             if overlay.background:
                 pad = round(10*scale)
                 p.fillRect(x-pad,y-pad,width+2*pad,height+2*pad,QColor(0,0,0,128))
             p.setPen(QColor(overlay.colour))
             for i,line in enumerate(lines):
-                p.drawText(x,y+metrics.ascent()+i*metrics.height(),line)
+                if overlay.outline:
+                    path=QPainterPath()
+                    path.addText(x,y+metrics.ascent()+i*metrics.height(),font,line)
+                    p.strokePath(path,QPen(QColor("black"),max(1,overlay.outline*scale*2)))
+                    p.fillPath(path,QColor(overlay.colour))
+                else:
+                    p.drawText(x,y+metrics.ascent()+i*metrics.height(),line)
+
+    def mousePressEvent(self,event):
+        if self.geometry_draft:
+            _,_,_,_,x,y,w,h=self.geometry_draft
+            if x-10 <= event.position().x() <= x+w+10 and y-10 <= event.position().y() <= y+h+10:
+                self.drag=True
+                self.offset=(event.position().x()-x,event.position().y()-y)
+
+    def mouseMoveEvent(self,event):
+        if self.drag and self.geometry_draft:
+            l,t,w,h,*_=self.geometry_draft
+            self.owner.xy=(max(0,min(1,(event.position().x()-self.offset[0]-l)/max(1,w))),max(0,min(1,(event.position().y()-self.offset[1]-t)/max(1,h))))
+            self.owner.position.setCurrentText("Custom")
+            self.update()
+
+    def mouseReleaseEvent(self,event):
+        self.drag=False
 
 class RenderSignals(QObject):
     progress = Signal(int)
@@ -70,6 +109,13 @@ class Window(QMainWindow):
         self.setWindowTitle("CaptionBridge")
         self.resize(1200, 800)
         self.project = None
+        self.xy=(0.5,0.5)
+        self.history=[]
+        self.future=[]
+        self.project_path=None
+        self.dirty=False
+        self.settings=QSettings("CaptionBridge","CaptionBridge")
+        self.recovery=Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation))/"recovery.captionbridge.json"
         self.font_ids = {}
         self.player = QMediaPlayer(self)
         self.audio = QAudioOutput(self)
@@ -88,8 +134,10 @@ class Window(QMainWindow):
         layout.addLayout(bar)
         for label, fn in [("Open video", self.open_video), ("Load project", self.load), ("Save project", self.save), ("Render video", self.start_render)]:
             self.button(bar,label,fn)
-        split = QSplitter()
-        layout.addWidget(split, 3)
+        vertical=QSplitter(Qt.Orientation.Vertical)
+        layout.addWidget(vertical,1)
+        split=QSplitter()
+        vertical.addWidget(split)
         left = QWidget()
         lv = QVBoxLayout(left)
         self.preview = Preview(self)
@@ -110,11 +158,17 @@ class Window(QMainWindow):
         split.addWidget(right)
         split.setSizes([800,400])
         self.text = QPlainTextEdit()
+        self.text.setMaximumHeight(100)
         rv.addWidget(QLabel("Overlay text"))
         rv.addWidget(self.text)
-        self.start = QSpinBox()
-        self.end = QSpinBox()
-        for label, field in [("Start (ms)",self.start),("End (ms)",self.end)]:
+        self.start = TimeSpin()
+        self.end = TimeSpin()
+        self.default_duration=QSpinBox()
+        self.default_duration.setRange(1,600)
+        self.default_duration.setValue(5)
+        rv.addWidget(QLabel("Default duration (seconds)"))
+        rv.addWidget(self.default_duration)
+        for label, field in [("Start",self.start),("End",self.end)]:
             field.setRange(0, 2147483647)
             row = QHBoxLayout()
             rv.addLayout(row)
@@ -122,7 +176,7 @@ class Window(QMainWindow):
             row.addWidget(field)
             self.button(row,"Mark",self.mark_start if field is self.start else lambda: self.end.setValue(self.player.position()))
         self.start.valueChanged.connect(self.default_end)
-        self.font = QLineEdit()
+        self.font = QLineEdit(default_font())
         rv.addWidget(self.font)
         self.button(rv,"Choose font file (.ttf/.otf)",self.choose_font)
         self.size = QSpinBox()
@@ -133,8 +187,13 @@ class Window(QMainWindow):
         self.colour = QLineEdit("#FFFFFF")
         rv.addWidget(QLabel("Text colour (hex)"))
         rv.addWidget(self.colour)
+        self.button(rv,"Choose colour",self.choose_colour)
+        self.outline=QSpinBox()
+        self.outline.setRange(0,10)
+        rv.addWidget(QLabel("Black outline (pixels)"))
+        rv.addWidget(self.outline)
         self.position = QComboBox()
-        self.position.addItems(list(POSITIONS))
+        self.position.addItems([*POSITIONS,"Custom"])
         self.position.setCurrentText("Bottom centre")
         rv.addWidget(self.position)
         self.background = QCheckBox("Black translucent background")
@@ -148,7 +207,23 @@ class Window(QMainWindow):
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.cellClicked.connect(self.select)
-        layout.addWidget(self.table,1)
+        bottom=QWidget()
+        bl=QVBoxLayout(bottom)
+        self.timeline=Timeline(self)
+        bl.addWidget(self.timeline)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setHorizontalHeaderLabels(["Start","End","Text","Position"])
+        bl.addWidget(self.table)
+        vertical.addWidget(bottom)
+        vertical.setSizes([600,200])
+        self.button(rv,"New overlay",self.new_overlay)
+        for widget,signal in [(self.text,"textChanged"),(self.font,"textChanged"),(self.colour,"textChanged"),(self.size,"valueChanged"),(self.position,"currentTextChanged"),(self.background,"toggled"),(self.outline,"valueChanged"),(self.start,"valueChanged"),(self.end,"valueChanged"),(self.player,"playbackStateChanged")]:
+            getattr(widget,signal).connect(lambda *args:self.preview.update())
+        self.setup_menu()
+        self.timer=QTimer(self)
+        self.timer.timeout.connect(self.autosave)
+        self.timer.start(15000)
         self.player.positionChanged.connect(self.position_changed)
         self.player.durationChanged.connect(self.seek.setMaximum)
         self.player.errorOccurred.connect(lambda _,message:self.statusBar().showMessage(message))
@@ -171,16 +246,25 @@ class Window(QMainWindow):
                 self.fail(e)
 
     def set_project(self, project):
+        self.autosave()
         self.player.stop()
-        self.project = project
+        self.preview.image=None
+        self.project=project
+        self.history.clear()
+        self.future.clear()
+        self.project_path=None
+        self.dirty=False
+        self.table.clearSelection()
+        self.table.setCurrentCell(-1,-1)
+        self.text.clear()
         self.player.setSource(QUrl.fromLocalFile(project.source))
         self.start.setValue(0)
-        self.end.setValue(min(5000,project.duration_ms))
+        self.default_end(0)
         self.refresh()
 
     def default_end(self, start):
         limit = min(self.project.duration_ms, self.end.maximum()) if self.project else self.end.maximum()
-        self.end.setValue(min(start + 5000, limit))
+        self.end.setValue(min(start + self.default_duration.value()*1000, limit))
 
     def mark_start(self):
         if self.project:
@@ -193,20 +277,25 @@ class Window(QMainWindow):
         if path:
             try:
                 self.set_project(Project.load(path))
+                self.project_path=path
             except Exception as e:
                 self.fail(e)
 
     def save(self):
         if self.project:
-            path,_ = QFileDialog.getSaveFileName(self,"Save project","project.captionbridge.json","JSON (*.json)")
+            path=self.project_path
+            if not path:
+                path,_=QFileDialog.getSaveFileName(self,"Save project","project.captionbridge.json","JSON (*.json)")
             if path:
                 try:
                     self.project.save(path)
+                    self.project_path=path
+                    self.dirty=False
                 except Exception as e:
                     self.fail(e)
 
     def choose_font(self):
-        path,_ = QFileDialog.getOpenFileName(self,"Choose font",filter="Fonts (*.ttf *.otf)")
+        path,_ = QFileDialog.getOpenFileName(self,"Choose font",font_folder(self.font.text()),"Fonts (*.ttf *.otf)")
         if path:
             self.font.setText(path)
 
@@ -227,21 +316,26 @@ class Window(QMainWindow):
     def position_changed(self, ms):
         if not self.seek.isSliderDown():
             self.seek.setValue(ms)
-        self.clock.setText(f"{ms/1000:.3f} s")
+        self.clock.setText(format_time(ms))
+        self.timeline.update()
         self.preview.update()
 
     def edit(self, update):
         if not self.project:
             return
         try:
-            overlay = Overlay(self.start.value(), self.end.value(), self.text.toPlainText(), self.font.text(), self.size.value(), self.colour.text(), self.position.currentText(), self.background.isChecked())
+            overlay=self.draft()
+            if overlay is None:
+                raise ValueError("Enter text and choose a valid font and colour")
             overlay.validate(self.project.duration_ms)
             row = self.table.currentRow()
             if update:
                 if row < 0:
                     raise ValueError("Select an overlay")
+                self.checkpoint()
                 self.project.overlays[row] = overlay
             else:
+                self.checkpoint()
                 self.project.overlays.append(overlay)
             self.refresh()
         except Exception as e:
@@ -250,9 +344,10 @@ class Window(QMainWindow):
     def refresh(self):
         self.table.setRowCount(len(self.project.overlays))
         for row,o in enumerate(self.project.overlays):
-            for col,value in enumerate([o.start_ms,o.end_ms,o.text,o.position]):
+            for col,value in enumerate([format_time(o.start_ms),format_time(o.end_ms),o.text,o.position]):
                 self.table.setItem(row,col,QTableWidgetItem(str(value)))
         self.preview.update()
+        self.timeline.update()
 
     def select(self,row,col):
         o = self.project.overlays[row]
@@ -264,13 +359,18 @@ class Window(QMainWindow):
         self.colour.setText(o.colour)
         self.position.setCurrentText(o.position)
         self.background.setChecked(o.background)
+        self.xy=(o.x,o.y)
+        self.outline.setValue(o.outline)
+        self.preview.update()
         self.player.pause()
         self.player.setPosition(o.start_ms)
 
     def delete(self):
         row = self.table.currentRow()
         if self.project and row >= 0:
+            self.checkpoint()
             del self.project.overlays[row]
+            self.new_overlay()
             self.refresh()
 
     def start_render(self):
@@ -279,7 +379,9 @@ class Window(QMainWindow):
         path,_ = QFileDialog.getSaveFileName(self,"Render new video","finished.mp4","MP4 (*.mp4)")
         if not path:
             return
-        import copy
+        settings=self.render_options()
+        if settings is None:
+            return
         snapshot = copy.deepcopy(self.project)
         self.cancel.clear()
         self.dialog = QProgressDialog("Rendering video","Cancel",0,100,self)
@@ -288,7 +390,7 @@ class Window(QMainWindow):
         self.dialog.show()
         def job():
             try:
-                result = render(snapshot,path,self.cancel,self.signals.progress.emit)
+                result = render(snapshot,path,self.cancel,self.signals.progress.emit,**settings)
                 self.signals.finished.emit(str(result),True)
             except Exception as e:
                 self.signals.finished.emit(str(e),False)
@@ -305,7 +407,113 @@ class Window(QMainWindow):
         else:
             self.fail(message)
 
+    def draft(self):
+        if not self.text.toPlainText().strip() or not Path(self.font.text()).is_file() or not QColor(self.colour.text()).isValid():
+            return None
+        return Overlay(self.start.value(),self.end.value(),self.text.toPlainText(),self.font.text(),self.size.value(),self.colour.text(),self.position.currentText(),self.background.isChecked(),*self.xy,self.outline.value())
+
+    def new_overlay(self):
+        self.table.clearSelection()
+        self.table.setCurrentCell(-1,-1)
+        self.text.clear()
+        self.mark_start()
+        self.text.setFocus()
+
+    def choose_colour(self):
+        colour=QColorDialog.getColor(QColor(self.colour.text()),self)
+        if colour.isValid():
+            self.colour.setText(colour.name())
+
+    def checkpoint(self):
+        self.history.append(copy.deepcopy(self.project.overlays))
+        self.history=self.history[-100:]
+        self.future.clear()
+        self.dirty=True
+
+    def restore_history(self,source,target):
+        if self.project and source:
+            target.append(copy.deepcopy(self.project.overlays))
+            self.project.overlays=source.pop()
+            self.dirty=True
+            self.new_overlay()
+            self.refresh()
+
+    def autosave(self):
+        if self.project and self.dirty:
+            try:
+                self.recovery.parent.mkdir(parents=True,exist_ok=True)
+                self.project.save(self.recovery)
+            except Exception as error:
+                self.statusBar().showMessage("Autosave failed: "+str(error))
+
+    def recover(self):
+        try:
+            self.set_project(Project.load(self.recovery))
+            self.dirty=True
+        except Exception as error:
+            self.fail(error)
+
+    def theme(self,dark):
+        app=QApplication.instance()
+        app.setStyle("Fusion")
+        palette=app.style().standardPalette()
+        if dark:
+            for role,colour in [(QPalette.ColorRole.Window,"#25282e"),(QPalette.ColorRole.Base,"#191c21"),(QPalette.ColorRole.Button,"#353a42"),(QPalette.ColorRole.WindowText,"#eeeeee"),(QPalette.ColorRole.Text,"#eeeeee"),(QPalette.ColorRole.ButtonText,"#eeeeee"),(QPalette.ColorRole.Highlight,"#3875ba"),(QPalette.ColorRole.HighlightedText,"#ffffff")]:
+                palette.setColor(role,QColor(colour))
+        app.setPalette(palette)
+        self.settings.setValue("dark",dark)
+
+    def setup_menu(self):
+        def action(menu,label,fn,shortcut=None):
+            item=QAction(label,self)
+            if shortcut:
+                item.setShortcut(shortcut)
+            item.triggered.connect(lambda checked=False:fn())
+            menu.addAction(item)
+        file=self.menuBar().addMenu("File")
+        action(file,"Open video",self.open_video,QKeySequence.StandardKey.Open)
+        action(file,"Load project",self.load)
+        action(file,"Save project",self.save,QKeySequence.StandardKey.Save)
+        action(file,"Recover autosave",self.recover)
+        action(file,"Render",self.start_render,"Ctrl+R")
+        edit=self.menuBar().addMenu("Edit")
+        action(edit,"New overlay",self.new_overlay)
+        action(edit,"Undo overlay",lambda:self.restore_history(self.history,self.future))
+        action(edit,"Redo overlay",lambda:self.restore_history(self.future,self.history))
+        action(edit,"Delete overlay",self.delete)
+        view=self.menuBar().addMenu("View")
+        action(view,"Dark theme",lambda:self.theme(True))
+        action(view,"Light theme",lambda:self.theme(False))
+        self.theme(self.settings.value("dark",False,type=bool))
+
+    def keyPressEvent(self,event):
+        keys={Qt.Key.Key_Space:self.play,Qt.Key.Key_Left:lambda:self.jump(-5000) if event.modifiers() & Qt.KeyboardModifier.ShiftModifier else self.step(-1),Qt.Key.Key_Right:lambda:self.jump(5000) if event.modifiers() & Qt.KeyboardModifier.ShiftModifier else self.step(1),Qt.Key.Key_I:self.mark_start,Qt.Key.Key_O:lambda:self.end.setValue(self.player.position()),Qt.Key.Key_T:self.new_overlay,Qt.Key.Key_Delete:self.delete}
+        if event.key() in keys and not isinstance(QApplication.focusWidget(),(QLineEdit,QPlainTextEdit,QSpinBox,QComboBox)):
+            keys[event.key()]()
+            event.accept()
+        else:
+            super().keyPressEvent(event)
+
+    def render_options(self):
+        dialog=QDialog(self)
+        dialog.setWindowTitle("Render settings")
+        form=QFormLayout(dialog)
+        fields={}
+        for key,label,values in [("crf","Quality (lower is higher)",["18","15","23","28"]),("preset","Speed",["medium","fast","slow"]),("resolution","Height (0 = original)",["0","480","720","1080","2160"]),("audio","Audio",["aac","copy","none"]),("encoder","Encoder",["libx264","libx265"])]:
+            combo=QComboBox()
+            combo.addItems(values)
+            fields[key]=combo
+            form.addRow(label,combo)
+        buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        if not dialog.exec():
+            return None
+        return {k:int(v.currentText()) if k in ("crf","resolution") else v.currentText() for k,v in fields.items()}
+
     def closeEvent(self,event):
+        self.autosave()
         if self.worker and self.worker.is_alive():
             self.cancel.set()
             event.ignore()
