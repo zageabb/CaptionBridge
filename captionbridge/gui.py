@@ -120,7 +120,8 @@ class Window(QMainWindow):
             rv.addLayout(row)
             row.addWidget(QLabel(label))
             row.addWidget(field)
-            self.button(row,"Mark",lambda f=field:f.setValue(self.player.position()))
+            self.button(row,"Mark",self.mark_start if field is self.start else lambda: self.end.setValue(self.player.position()))
+        self.start.valueChanged.connect(self.default_end)
         self.font = QLineEdit()
         rv.addWidget(self.font)
         self.button(rv,"Choose font file (.ttf/.otf)",self.choose_font)
@@ -176,6 +177,16 @@ class Window(QMainWindow):
         self.start.setValue(0)
         self.end.setValue(min(5000,project.duration_ms))
         self.refresh()
+
+    def default_end(self, start):
+        limit = min(self.project.duration_ms, self.end.maximum()) if self.project else self.end.maximum()
+        self.end.setValue(min(start + 5000, limit))
+
+    def mark_start(self):
+        if self.project:
+            start = min(self.player.position(), self.project.duration_ms)
+            self.start.setValue(start)
+            self.default_end(start)
 
     def load(self):
         path,_ = QFileDialog.getOpenFileName(self,"Load project",filter="JSON (*.json)")

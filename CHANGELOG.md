@@ -1,3 +1,5 @@
 # Changelog
 ## Unreleased — 0.1.0 candidate
 Initial local editor, timed text, JSON persistence, standalone rendering, tests and CI.
+
+- Default overlay end to start plus five seconds, capped at video duration; retain manual end edits and saved ranges.
