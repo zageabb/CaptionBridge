@@ -1,0 +1,2 @@
+# Development rules
+Use feature branches and PRs; no merge until CI or documented independent acceptance passes. Never modify original media. No shell=True or user-supplied raw filter expressions. Validate projects before rendering. Keep UI and rendering separate. Maintain README, DEVELOPMENT and CHANGELOG; use semantic release tags only after acceptance. Do not commit media, projects or credentials.
