@@ -5,3 +5,5 @@ Acceptance: open real video, play with audio, seek, mark range, add/update/delet
 Backlog: timestamp-exact PyAV stepping, draggable multitrack timeline, font picker, text outline, autosave/recovery, undo, advanced render settings, themes and packaging. Initial preview is approximate; not production-ready.
 
 UI enhancement candidate: test font chooser starts in the selected font's directory or system default; timestamp inputs; draft preview; drag text and timeline; undo/redo; recovery; render settings. Exact frame stepping, cross-platform font coverage and visual matching still require work. Autosave captures committed overlay changes, not unsaved editor text.
+
+Annotation acceptance: draw each type, resize using two endpoint handles, move, lock, set timing, save/reload, group, reorder and render. Check overlap ordering and blur region on real media. Blur preview is approximate. Rotation/HDR and very small blur regions need further acceptance.

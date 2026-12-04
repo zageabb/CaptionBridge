@@ -41,7 +41,7 @@ class Timeline(QWidget):
             painter.setPen(QColor("white"))
             painter.save()
             painter.setClipRect(r)
-            painter.drawText(r.adjusted(3,0,-3,0),Qt.AlignmentFlag.AlignVCenter,o.text)
+            painter.drawText(r.adjusted(3,0,-3,0),Qt.AlignmentFlag.AlignVCenter,o.label)
             painter.restore()
         x=10+(self.width()-20)*self.owner.player.position()/project.duration_ms
         painter.setPen(QColor("#ff6565"))
@@ -82,6 +82,10 @@ class Timeline(QWidget):
         else:
             o.start_ms=max(0,min(project.duration_ms-(b-a),a+delta))
             o.end_ms=o.start_ms+b-a
+        if o.group:
+            for member in project.overlays:
+                if member.group==o.group:
+                    member.start_ms,member.end_ms=o.start_ms,o.end_ms
         self.owner.start.setValue(o.start_ms)
         self.owner.end.setValue(o.end_ms)
         self.owner.refresh()

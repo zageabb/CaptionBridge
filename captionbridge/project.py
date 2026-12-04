@@ -12,6 +12,8 @@ POSITIONS = {
     "Bottom right": ("w-tw-20", "h-th-20"),
 }
 
+KINDS = ("Text","Arrow","Box","Ellipse","Line","Highlight","Blur")
+
 @dataclass
 class Overlay:
     start_ms: int
@@ -25,10 +27,35 @@ class Overlay:
     x: float = 0.5
     y: float = 0.5
     outline: int = 0
+    kind: str = "Text"
+    x2: float = 0.75
+    y2: float = 0.75
+    thickness: int = 5
+    opacity: int = 100
+    fill: bool = False
+    arrowhead: int = 24
+    locked: bool = False
+    group: str = ""
+
+    @property
+    def label(self):
+        return self.text if self.kind == "Text" else self.kind
 
     def validate(self, duration):
         if type(self.start_ms) is not int or type(self.end_ms) is not int or not 0 <= self.start_ms < self.end_ms <= duration:
             raise ValueError("Invalid overlay time range")
+        if self.kind not in KINDS or not all(type(v) in (int,float) and 0 <= v <= 1 for v in (self.x,self.y,self.x2,self.y2)):
+            raise ValueError("Invalid annotation geometry")
+        if not all(type(v) is int and a <= v <= b for v,a,b in [(self.thickness,1,100),(self.opacity,1,100),(self.arrowhead,4,200)]) or type(self.fill) is not bool or type(self.locked) is not bool or not isinstance(self.group,str):
+            raise ValueError("Invalid annotation properties")
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}",self.colour):
+            raise ValueError("Invalid colour")
+        if self.kind != "Text":
+            if self.kind in ("Box","Ellipse","Highlight","Blur") and (self.x == self.x2 or self.y == self.y2):
+                raise ValueError("Draw a nonempty region")
+            if self.kind in ("Arrow","Line") and (self.x,self.y)==(self.x2,self.y2):
+                raise ValueError("Draw a nonempty line")
+            return
         if not isinstance(self.text, str) or not self.text.strip() or "\x00" in self.text:
             raise ValueError("Enter overlay text")
         if type(self.size) is not int or not 8 <= self.size <= 300:

@@ -15,16 +15,43 @@ def render(project, output, cancel=None, progress=None, *, crf=18, preset="mediu
     with tempfile.TemporaryDirectory(prefix="captionbridge-") as directory:
         work = Path(directory)
         filters = []
+        inputs=[]
+        previous="0:v:0"
         for i, overlay in enumerate(project.overlays):
+            enable=f"enable=\'gte(t,{overlay.start_ms/1000})*lt(t,{overlay.end_ms/1000})\'"
+            output_label=f"v{i}"
+            if overlay.kind=="Blur":
+                x=min(overlay.x,overlay.x2); y=min(overlay.y,overlay.y2)
+                w=max(2,int(abs(overlay.x-overlay.x2)*project.width)//2*2)
+                h=max(2,int(abs(overlay.y-overlay.y2)*project.height)//2*2)
+                px=min(project.width-w,int(x*project.width)//2*2); py=min(project.height-h,int(y*project.height)//2*2)
+                radius=min(overlay.thickness,max(0,min(w,h)//2-1))
+                filters.extend([f"[{previous}]split[base{i}][crop{i}]",f"[crop{i}]crop={w}:{h}:{px}:{py}:exact=1,boxblur={radius}:1:cr=0[blur{i}]",f"[base{i}][blur{i}]overlay={px}:{py}:{enable}[{output_label}]"])
+                previous=output_label
+                continue
+            if overlay.kind!="Text":
+                from .shapes import save_shape
+                filename=f"shape{i}.png"
+                save_shape(overlay,project.width,project.height,work/filename)
+                inputs.extend(["-i",filename])
+                index=len(inputs)//2
+                filters.append(f"[{previous}][{index}:v]overlay=0:0:eof_action=repeat:{enable}[{output_label}]")
+                previous=output_label
+                continue
             (work / f"text{i}.txt").write_text(overlay.text, encoding="utf-8")
             shutil.copyfile(overlay.font, work / f"font{i}.ttf")
             x,y=(f"(w-tw)*{overlay.x}",f"(h-th)*{overlay.y}") if overlay.position=="Custom" else POSITIONS[overlay.position]
-            filters.append(f"drawtext=textfile=text{i}.txt:fontfile=font{i}.ttf:expansion=none:fontsize={overlay.size}:fontcolor=0x{overlay.colour[1:]}:x={x}:y={y}:borderw={overlay.outline}:bordercolor=black:box={int(overlay.background)}:boxcolor=black@0.5:boxborderw=10:enable='gte(t,{overlay.start_ms/1000})*lt(t,{overlay.end_ms/1000})'")
-        cmd = ["ffmpeg", "-nostdin", "-n", "-v", "error", "-progress", "pipe:1", "-i", str(source), "-map", "0:v:0", "-map", "0:a?"]
+            filters.append(f"[{previous}]drawtext=textfile=text{i}.txt:fontfile=font{i}.ttf:expansion=none:fontsize={overlay.size}:fontcolor=0x{overlay.colour[1:]}:x={x}:y={y}:borderw={overlay.outline}:bordercolor=black:box={int(overlay.background)}:boxcolor=black@0.5:boxborderw=10:{enable}[{output_label}]")
+            previous=output_label
+        cmd = ["ffmpeg", "-nostdin", "-n", "-v", "error", "-progress", "pipe:1", "-i", str(source), *inputs]
         if resolution:
-            filters.append(f"scale=-2:{resolution}")
+            filters.append(f"[{previous}]scale=-2:{resolution}[scaled]")
+            previous="scaled"
         if filters:
-            cmd += ["-vf", ",".join(filters)]
+            cmd += ["-filter_complex_threads","1","-filter_complex",";".join(filters),"-map",f"[{previous}]"]
+        else:
+            cmd += ["-map","0:v:0"]
+        cmd += ["-map","0:a?"]
         cmd += ["-c:v",encoder,"-crf",str(crf),"-preset",preset,"-pix_fmt","yuv420p"]
         cmd += ["-an"] if audio=="none" else ["-c:a",audio]+(["-b:a","192k"] if audio=="aac" else [])
         cmd += ["-movflags","+faststart"]
